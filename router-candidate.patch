@@ -1,0 +1,138 @@
+diff --git a/packages/router-core/src/new-process-route-tree.ts b/packages/router-core/src/new-process-route-tree.ts
+index fd63889df2..6b5488a3b6 100644
+--- a/packages/router-core/src/new-process-route-tree.ts
++++ b/packages/router-core/src/new-process-route-tree.ts
+@@ -783,7 +783,9 @@ function extractParams<T extends RouteLike>(
+             )
+           : part!
+       if (value || node.kind === SEGMENT_TYPE_PARAM) {
+-        rawParams[name] = decodeURIComponent(value)
++        rawParams[name] = value.includes('%')
++          ? decodeURIComponent(value)
++          : value
+       }
+     } else if (node.kind === SEGMENT_TYPE_WILDCARD) {
+       const n = node
+@@ -791,7 +793,7 @@ function extractParams<T extends RouteLike>(
+         currentPathIndex + n.prefix.length,
+         path.length - n.suffix.length,
+       )
+-      const splat = decodeURIComponent(value)
++      const splat = value.includes('%') ? decodeURIComponent(value) : value
+       // TODO: Deprecate *
+       rawParams['*'] = splat
+       rawParams._splat = splat
+@@ -1162,7 +1164,9 @@ function getNodeMatch<T extends RouteLike>(
+     }
+     const splat = sliceIndex === path.length ? '/' : path.slice(sliceIndex)
+     bestFuzzy.rawParams ??= Object.create(null)
+-    bestFuzzy.rawParams!['**'] = decodeURIComponent(splat)
++    bestFuzzy.rawParams!['**'] = splat.includes('%')
++      ? decodeURIComponent(splat)
++      : splat
+     return bestFuzzy
+   }
+ 
+diff --git a/packages/router-core/src/path.ts b/packages/router-core/src/path.ts
+index 1b6288dc36..13e21e5ca8 100644
+--- a/packages/router-core/src/path.ts
++++ b/packages/router-core/src/path.ts
+@@ -22,12 +22,19 @@ export function joinPaths(paths: Array<string | undefined>) {
+ /** Remove repeated slashes from a path string. */
+ export function cleanPath(path: string) {
+   // remove double slashes
+-  return path.replace(/\/{2,}/g, '/')
++  return path.includes('//') ? path.replace(/\/{2,}/g, '/') : path
+ }
+ 
+ /** Trim leading slashes (except preserving root '/'). */
+ export function trimPathLeft(path: string) {
+-  return path === '/' ? path : path.replace(/^\/+/, '')
++  if (path === '/') {
++    return path
++  }
++  let index = 0
++  while (path.charCodeAt(index) === 47 /* '/' */) {
++    index++
++  }
++  return index ? path.slice(index) : path
+ }
+ 
+ /** Trim trailing slashes (except preserving root '/'). */
+@@ -43,7 +50,12 @@ export function trimPath(path: string) {
+ 
+ /** Remove a trailing slash from value when appropriate for comparisons. */
+ export function removeTrailingSlash(value: string, basepath: string): string {
+-  if (value?.endsWith('/') && value !== '/' && value !== `${basepath}/`) {
++  if (
++    value?.endsWith('/') &&
++    value !== '/' &&
++    // Equivalent to value !== `${basepath}/` without allocating it.
++    !(value.length === basepath.length + 1 && value.startsWith(basepath))
++  ) {
+     return value.slice(0, -1)
+   }
+   return value
+diff --git a/packages/router-core/src/qss.ts b/packages/router-core/src/qss.ts
+index 2a4125fdad..3c80a8a766 100644
+--- a/packages/router-core/src/qss.ts
++++ b/packages/router-core/src/qss.ts
+@@ -51,7 +51,8 @@ function toValue(str: unknown) {
+ 
+   if (str === 'false') return false
+   if (str === 'true') return true
+-  return +str * 0 === 0 && +str + '' === str ? +str : str
++  const num = +(str as string)
++  return num * 0 === 0 && num + '' === str ? num : str
+ }
+ /**
+  * Decodes a query string into an object.
+@@ -66,7 +67,8 @@ export function decode(str: any): any {
+ 
+   const result: Record<string, unknown> = Object.create(null)
+ 
+-  for (const [key, value] of searchParams.entries()) {
++  // forEach avoids allocating a [key, value] pair per entry.
++  searchParams.forEach((value, key) => {
+     const previousValue = result[key]
+     if (previousValue == null) {
+       result[key] = toValue(value)
+@@ -75,7 +77,7 @@ export function decode(str: any): any {
+     } else {
+       result[key] = [previousValue, toValue(value)]
+     }
+-  }
++  })
+ 
+   return result
+ }
+diff --git a/packages/router-core/src/utils.ts b/packages/router-core/src/utils.ts
+index 63aa518695..73c9aec419 100644
+--- a/packages/router-core/src/utils.ts
++++ b/packages/router-core/src/utils.ts
+@@ -211,10 +211,7 @@ export function functionalUpdate<TPrevious, TResult = TPrevious>(
+ export const hasOwn = Object.prototype.hasOwnProperty
+ 
+ export function hasKeys(obj: Record<string, unknown>) {
+-  for (const key in obj) {
+-    if (hasOwn.call(obj, key)) return true
+-  }
+-  return false
++  return Object.keys(obj).length > 0
+ }
+ 
+ export const createNull = () => Object.create(null)
+@@ -552,8 +549,13 @@ export function findLast<T>(
+  */
+ // eslint-disable-next-line no-control-regex
+ const PATH_UNSAFE_RE = /[\x00-\x1f\x7f"<>`{}]/g
++// eslint-disable-next-line no-control-regex
++const PATH_UNSAFE_TEST_RE = /[\x00-\x1f\x7f"<>`{}]/
+ 
+ function sanitizePathSegment(segment: string): string {
++  if (!PATH_UNSAFE_TEST_RE.test(segment)) {
++    return segment
++  }
+   return segment.replace(
+     PATH_UNSAFE_RE,
+     (ch) => '%' + ch.charCodeAt(0).toString(16).toUpperCase().padStart(2, '0'),
